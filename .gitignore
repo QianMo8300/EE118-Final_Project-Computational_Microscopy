@@ -1,0 +1,13 @@
+# Python environment
+.venv/
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# Temporary/intermediate outputs
+outputs/
+
+# Original archive (already extracted)
+EE118_218A_Term_Project.zip
