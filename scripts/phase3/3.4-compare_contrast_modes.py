@@ -1,4 +1,6 @@
-
+# Step 3.4 Brightfield vs. Phase Contrast Comparison
+# We won't be doing any more calculation this time.
+# This script will create comparison figure to show the result. 
 
 from pathlib import Path
 
@@ -38,7 +40,7 @@ def main():
     for ax, (image, title, limits) in zip(axes.flat, panels):
         im = ax.imshow(
             image,
-            cmap="gray",
+            cmap="Blues",
             vmin=limits[0],
             vmax=limits[1],
         )
