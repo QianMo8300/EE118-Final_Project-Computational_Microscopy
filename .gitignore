@@ -11,3 +11,12 @@ outputs/
 
 # Original archive (already extracted)
 EE118_218A_Term_Project.zip
+Archive.zip
+EE118_Final_Project__Computational_Microscopy.pdf
+
+# Ignore everything inside results/
+results/*
+
+# Keep only results/first/
+!results/first/
+!results/first/**

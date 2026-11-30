@@ -217,8 +217,17 @@ def main():
         center = detect_sideband(background_hologram)
 
     radius = args.radius
+    # if radius is None:
+    #     radius = max(1, round(110 * min(nx, ny) / 976))
+
+    # 11.30: Change the value of radius based onn k vectors calculation 
     if radius is None:
-        radius = max(1, round(110 * min(nx, ny) / 976))
+        k_max = CONFIG.max_transverse_wavenumber
+        delta_k = (
+            2 * np.pi /
+            (min(nx, ny) * CONFIG.object_pixel_pitch)
+        )
+        radius = round(k_max / delta_k)
 
     px, py = center
     distance_to_dc = np.hypot(
