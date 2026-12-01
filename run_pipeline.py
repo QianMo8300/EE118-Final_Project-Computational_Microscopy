@@ -131,50 +131,92 @@ def propagate_pair(specimen, background, z_um, parameters):
     return normalize_fields(specimen_z, background_z)
 
 
-def save_z_scan(specimen, background, parameters, output_dir):
-    ''' save images that propagate for a range of z values '''
-    z_values = np.arange(-10, 11, 1)
+def save_z_scan(
+    specimen,
+    background,
+    parameters,
+    output_dir,
+    z_start=-10.0,
+    z_end=10.0,
+    z_step=1.0,
+):
+    """Save amplitude and phase Z-scans over a specified range."""
 
-    reference, _ = normalize_fields(specimen, background)
-    amp_limits = display_limits(np.abs(reference))
-    phase_limits = display_limits(np.angle(reference))
+    if z_step <= 0 or z_end < z_start:
+        raise ValueError("Invalid Z-scan range or step")
+
+    # Include the final depth, avoiding floating-point drift
+    n_steps = int(round((z_end - z_start) / z_step))
+    z_values = z_start + np.arange(n_steps + 1) * z_step
+
+    if len(z_values) > 100:
+        raise ValueError("Too many Z-scan planes")
 
     amplitudes = []
     phases = []
 
     for z_um in z_values:
         normalized, _ = propagate_pair(
-            specimen, background, z_um, parameters
+            specimen, background, float(z_um), parameters
         )
 
         if not np.all(np.isfinite(normalized)):
-            raise ValueError(f"Non-finite field at z={z_um} um")
+            raise ValueError(f"Non-finite field at z={z_um}")
 
-        # Downsample only for the overview figure.
-        amplitudes.append(np.abs(normalized)[::2, ::2])
-        phases.append(np.angle(normalized)[::2, ::2])
+        # Full-field images, no spatial cropping
+        amplitudes.append(np.abs(normalized))
+        phases.append(np.angle(normalized))
+
+    # Same display scale for every plane within each mode
+    amplitude_values = np.concatenate(
+        [a.ravel() for a in amplitudes]
+    )
+    phase_values = np.concatenate(
+        [p.ravel() for p in phases]
+    )
+
+    amp_limits = np.percentile(amplitude_values, [1, 99])
+    phase_limits = np.percentile(phase_values, [1, 99])
 
     for images, limits, cmap, name in [
         (amplitudes, amp_limits, "gray", "amplitude"),
         (phases, phase_limits, "twilight", "phase"),
     ]:
-        fig, axes = plt.subplots(7, 3, figsize=(12, 25))
+        ncols = 3
+        nrows = int(np.ceil(len(z_values) / ncols))
 
-        for ax, z_um, image in zip(axes.flat, z_values, images):
+        fig, axes = plt.subplots(
+            nrows, ncols,
+            figsize=(12, 4 * nrows),
+            squeeze=False,
+        )
+
+        for ax, z_um, image in zip(
+            axes.flat, z_values, images
+        ):
             ax.imshow(
                 image,
                 cmap=cmap,
                 vmin=limits[0],
                 vmax=limits[1],
             )
-            ax.set_title(f"z = {z_um:+.0f} um")
+            ax.set_title(f"z = {z_um:+.2f} um")
             ax.axis("off")
 
-        fig.suptitle(f"{name.title()} Z-scan", fontsize=16)
+        # Hide unused panels
+        for ax in axes.flat[len(z_values):]:
+            ax.axis("off")
+
+        fig.suptitle(
+            f"{name.title()} Z-scan",
+            fontsize=16,
+        )
         fig.tight_layout(rect=[0, 0, 1, 0.98])
+
         fig.savefig(
             output_dir / f"phase2_z_scan_{name}.png",
-            dpi=160,
+            dpi=200,
+            bbox_inches="tight",
         )
         plt.close(fig)
 
@@ -186,6 +228,9 @@ def main():
     parser.add_argument("--specimen", required=True)
     parser.add_argument("--background", required=True)
     parser.add_argument("--z", type=float, default=-10.0)
+    parser.add_argument("--z-scan-start", type=float, default=-10.0)
+    parser.add_argument("--z-scan-end", type=float, default=10.0)
+    parser.add_argument("--z-scan-step", type=float, default=1.0)
     parser.add_argument("--output", default="results/final")
     parser.add_argument("--radius", type=int, default=None)
     parser.add_argument("--sideband-x", type=int, default=None)
@@ -283,7 +328,13 @@ def main():
 
     if not args.skip_z_scan:
         save_z_scan(
-            specimen, background, parameters, output_dir
+            specimen,
+            background,
+            parameters,
+            output_dir,
+            z_start=args.z_scan_start,
+            z_end=args.z_scan_end,
+            z_step=args.z_scan_step,
         )
         print("Saved amplitude and phase Z-scans")
 

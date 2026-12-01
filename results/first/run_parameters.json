@@ -10,7 +10,7 @@
     209
   ],
   "sideband_radius_pixels": 181,
-  "selected_z_um": -10.0,
+  "selected_z_um": -2.0,
   "object_pixel_pitch_m": 8.229041659523401e-08,
   "protected_background_pixels_z0": 0,
   "protected_background_pixels_at_focus": 0,

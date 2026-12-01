@@ -1,93 +1,110 @@
 from pathlib import Path
+import json
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Circle
 
-from src.config import CONFIG
 from src.holography import (
     load_hologram,
     compute_shifted_spectrum,
+    reconstruct_field_from_sideband,
 )
-from src.propagation import angular_spectrum_propagate
+from src.config import CONFIG
+from run_pipeline import normalize_fields, propagate_pair
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Use the latest unified pipeline results
+PIPELINE = ROOT / "results/first"
 OUT = ROOT / "results/report_figures"
 OUT.mkdir(parents=True, exist_ok=True)
 
-PHASE1 = ROOT / "outputs/phase1"
-PHASE3 = ROOT / "outputs/phase3"
-
-# # Same cell ROI used in our previous analysis
-# YS = slice(240, 660)
-# XS = slice(280, 720)
-
-Z_STAR = -10.0
+Z_STAR = -2.0
+Z_VALUES = [-10.0, -2.0, 6.0, 10.0]
 
 
-def normalize(specimen, background):
-    magnitude = np.abs(background)
-    threshold = 1e-3 * np.median(magnitude)
-
-    safe_background = np.where(
-        magnitude < threshold,
-        threshold * np.exp(1j * np.angle(background)),
-        background,
+def save(fig, filename):
+    path = OUT / filename
+    fig.savefig(
+        path,
+        dpi=300,
+        bbox_inches="tight",
+        facecolor="white",
     )
-    return specimen / safe_background
+    plt.close(fig)
+    print(f"Saved: {path}")
 
 
-def add_image(ax, data, title, cmap, limits):
-    image = ax.imshow(
-        data,
+def show_image(ax, image, title, cmap, limits):
+    ax.imshow(
+        image,
         cmap=cmap,
         vmin=limits[0],
         vmax=limits[1],
         interpolation="nearest",
     )
     ax.set_title(title, fontsize=10)
-    ax.set_xticks([])
-    ax.set_yticks([])
-    return image
+    ax.axis("off")
 
 
-def save(fig, filename):
-    fig.savefig(
-        OUT / filename,
-        dpi=300,
-        bbox_inches="tight",
-        facecolor="white",
+def load_reconstruction():
+    # Read the actual parameters used by run_pipeline.py
+    with open(PIPELINE / "run_parameters.json") as f:
+        metadata = json.load(f)
+
+    z = float(metadata["selected_z_um"])
+    if not np.isclose(z, Z_STAR):
+        raise ValueError(
+            f"Pipeline results use z={z} um, "
+            f"but the report requires z={Z_STAR} um."
+        )
+
+    radius = int(metadata["sideband_radius_pixels"])
+    center = tuple(metadata["sideband_center_xy"])
+
+    print(f"Report focal plane: {z:+.2f} um")
+    print(f"Sideband center: {center}")
+    print(f"Sideband radius: {radius} FFT pixels")
+
+    specimen_hologram = load_hologram(
+        ROOT / "data/000000/001.png"
     )
-    plt.close(fig)
-    print(f"Saved: {OUT / filename}")
-
-
-def figure1():
-    hologram = load_hologram(
+    background_hologram = load_hologram(
         ROOT / "data/bg/001.png"
     )
-    spectrum = compute_shifted_spectrum(hologram)
 
-    field = np.load(
-        PHASE1 / "normalized_field.npy"
+    specimen, *_ = reconstruct_field_from_sideband(
+        specimen_hologram, center, radius
     )
-    amplitude = np.abs(field)
-    phase = np.angle(field)
+    background, *_ = reconstruct_field_from_sideband(
+        background_hologram, center, radius
+    )
+
+    return specimen, background, background_hologram, center, radius
+
+
+def figure1(specimen, background, hologram, center, radius):
+    normalized, _ = normalize_fields(specimen, background)
+
+    amplitude = np.abs(normalized)
+    phase = np.angle(normalized)
+
+    spectrum = compute_shifted_spectrum(hologram)
 
     fig, axes = plt.subplots(1, 3, figsize=(12, 4))
 
-    # (a) Fourier sideband
     axes[0].imshow(
         np.log1p(np.abs(spectrum)),
         cmap="gray",
     )
     axes[0].add_patch(
         Circle(
-            (208, 209),
-            110,
+            center,
+            radius,
             fill=False,
-            color="red",
+            edgecolor="red",
             linewidth=1.5,
         )
     )
@@ -95,11 +112,9 @@ def figure1():
         "(a) Selected Fourier sideband",
         fontsize=10,
     )
-    axes[0].set_xticks([])
-    axes[0].set_yticks([])
+    axes[0].axis("off")
 
-    # (b) Normalized amplitude
-    add_image(
+    show_image(
         axes[1],
         amplitude,
         "(b) Normalized amplitude",
@@ -107,8 +122,7 @@ def figure1():
         np.percentile(amplitude, [1, 99]),
     )
 
-    # (c) Normalized phase
-    add_image(
+    show_image(
         axes[2],
         phase,
         "(c) Normalized phase",
@@ -120,77 +134,106 @@ def figure1():
     save(fig, "figure1_field_retrieval.png")
 
 
-def figure2():
-    specimen = np.load(
-        PHASE1 / "specimen_field_raw.npy"
-    )
-    background = np.load(
-        PHASE1 / "background_field_raw.npy"
-    )
-
+def figure2(specimen, background):
     parameters = {
         "pixel_pitch": CONFIG.object_pixel_pitch,
         "wavelength": CONFIG.wavelength,
         "refractive_index": CONFIG.refractive_index,
     }
 
-    # Six representative focal planes
-    z_values = [-10, -6, -2, 2, 6, 10]
+    amplitudes = []
+    phases = []
 
-    # Use one common display scale for all six images
-    amplitude_stack = []
-
-    for z_um in z_values:
-        specimen_z = angular_spectrum_propagate(
-            specimen,
-            z=z_um * 1e-6,
-            **parameters,
-        )
-        background_z = angular_spectrum_propagate(
-            background,
-            z=z_um * 1e-6,
-            **parameters,
+    for z in Z_VALUES:
+        field, _ = propagate_pair(
+            specimen, background, z, parameters
         )
 
-        field_z = normalize(specimen_z, background_z)
-        amplitude_stack.append(np.abs(field_z))
+        amplitudes.append(np.abs(field))
+        phases.append(np.angle(field))
 
-    all_values = np.concatenate(
-        [img.ravel() for img in amplitude_stack]
+    # Shared amplitude scale across all depths
+    amp_limits = np.percentile(
+        np.concatenate([a.ravel() for a in amplitudes]),
+        [1, 99],
     )
-    limits = np.percentile(all_values, [1, 99])
 
-    fig, axes = plt.subplots(2, 3, figsize=(12, 8))
+    # Shared phase scale across all depths
+    phase_limits = np.percentile(
+        np.concatenate([p.ravel() for p in phases]),
+        [1, 99],
+    )
 
-    for ax, z_um, amplitude in zip(axes.flat, z_values, amplitude_stack):
-        label = f"z = {z_um:+d} um"
-        if z_um == Z_STAR:
-            label += " (selected)"
+    fig, axes = plt.subplots(
+        2, 4,
+        figsize=(14, 7.2),
+    )
 
-        add_image(
-            ax,
+    # First row: amplitude
+    for col, (z, amplitude) in enumerate(
+        zip(Z_VALUES, amplitudes)
+    ):
+        title = f"z = {z:+.0f} um"
+        if z == Z_STAR:
+            title += " (selected)"
+
+        show_image(
+            axes[0, col],
             amplitude,
-            label,
+            title,
             "gray",
-            limits,
+            amp_limits,
         )
 
-    fig.tight_layout(w_pad=1.0, h_pad=1.0)
+    # Second row: phase
+    for col, (z, phase) in enumerate(
+        zip(Z_VALUES, phases)
+    ):
+        # title = f"z = {z:+.0f} um"
+        # if z == Z_STAR:
+        #     title += " (selected)"
+
+        show_image(
+            axes[1, col],
+            phase,
+            "",
+            "twilight",
+            phase_limits,
+        )
+
+    axes[0, 0].set_ylabel("Amplitude", fontsize=11)
+    axes[1, 0].set_ylabel("Phase", fontsize=11)
+
+    fig.tight_layout(w_pad=0.5, h_pad=0.8)
     save(fig, "figure2_numerical_refocusing.png")
 
 
 def figure3():
+    # Read newly generated data at z = -2 um
+    focused = np.load(
+        PIPELINE / "focused_field.npy"
+    )
     brightfield = np.load(
-        PHASE3 / "brightfield_intensity.npy"
+        PIPELINE / "brightfield_intensity.npy"
+    )
+    phase_contrast = np.load(
+        PIPELINE / "phase_contrast_intensity.npy"
     )
 
-    phase_contrast = np.load(
-        PHASE3 / "phase_contrast_intensity.npy"
-    )
+    # Verify that brightfield corresponds to saved field
+    if not np.allclose(
+        brightfield,
+        np.abs(focused) ** 2,
+        rtol=1e-8,
+        atol=1e-10,
+    ):
+        raise ValueError(
+            "Brightfield does not match the saved focused field."
+        )
 
     fig, axes = plt.subplots(1, 2, figsize=(10, 4.8))
 
-    add_image(
+    show_image(
         axes[0],
         brightfield,
         "(a) Brightfield",
@@ -198,7 +241,7 @@ def figure3():
         np.percentile(brightfield, [1, 99]),
     )
 
-    add_image(
+    show_image(
         axes[1],
         phase_contrast,
         "(b) Ideal phase contrast",
@@ -209,6 +252,7 @@ def figure3():
     fig.tight_layout(w_pad=1.0)
     save(fig, "figure3_imaging_comparison.png")
 
+
 def main():
     plt.rcParams.update({
         "font.family": "DejaVu Sans",
@@ -216,11 +260,17 @@ def main():
         "axes.linewidth": 0.6,
     })
 
-    figure1()
-    figure2()
+    specimen, background, hologram, center, radius = (
+        load_reconstruction()
+    )
+
+    figure1(
+        specimen, background, hologram, center, radius
+    )
+    figure2(specimen, background)
     figure3()
 
-    print("\nStep 5.4: Figures exported")
+    print("\nAll three report figures generated successfully.")
 
 
 if __name__ == "__main__":
